@@ -1,8 +1,8 @@
 
-name: release
+name: build-publish-release
 
-# Build Basalt from main (Linux x64 only).
-# Automatically publish the resulting archive to GitHub Releases.
+# Build Basalt from main and automatically publish to GitHub Releases.
+# Linux x64 only. Independent from upstream release.yml.
 
 on:
   workflow_dispatch:
@@ -50,7 +50,7 @@ jobs:
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "TAG=$TAG" >> "$GITHUB_ENV"
 
-          echo "Building Basalt version: $VERSION"
+          echo "Building Basalt $VERSION"
           echo "Release tag: $TAG"
           echo "Commit: $GITHUB_SHA"
 
