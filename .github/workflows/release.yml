@@ -1,64 +1,87 @@
 
 name: release
 
-# Build the Linux x64 Basalt archive and attach it to an existing draft release.
-# Create a draft release first, then run this workflow manually from Actions.
-# The archive is uploaded to the draft; publishing remains a manual action.
+# Build Basalt directly from the main branch.
+# Archives are uploaded as GitHub Actions artifacts, not GitHub Releases.
 
 on:
   workflow_dispatch:
-    inputs:
-      tag:
-        description: "Existing draft release tag (e.g. v0.7.3-main.20261215)"
-        required: true
-        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ inputs.tag }}
+  group: basalt-main-build
   cancel-in-progress: false
 
 env:
   CUDA_VERSION: "13.0.2"
-  TAG: ${{ inputs.tag }}
 
 jobs:
   build:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            platform: linux-x64
+            cuda_arch: 120
+
+          - os: ubuntu-24.04-arm
+            platform: linux-arm64
+            cuda_arch: 121
+
+          - os: windows-2022
+            platform: windows-x64
+            cuda_arch: 120
+
+          - os: windows-11-arm
+            platform: windows-arm64
+            cuda_arch: 121
+            cuda_version: "13.5.0"
+
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 360
+
     defaults:
       run:
         shell: bash
 
     steps:
-      - name: Checkout release tag
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      # Always build from the main branch, regardless of the branch
+      # selected when manually starting this workflow.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          ref: refs/tags/${{ inputs.tag }}
+          ref: main
           persist-credentials: false
 
-      # Use the upstream Basalt toolchain action.
-      - name: Install toolchain
-        uses: ./.github/actions/toolchain
-        with:
-          cuda-version: ${{ env.CUDA_VERSION }}
-          cache-key: ubuntu-24.04
+      # Generate a unique package version from CMakeLists.txt and commit SHA.
+      - name: Set build version
+        run: |
+          VERSION=$(sed -nE 's/^project\(basalt VERSION ([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' CMakeLists.txt | head -n1)
 
-      - name: Setup Python
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+          if [ -z "$VERSION" ]; then
+            echo "::error::Could not determine Basalt version from CMakeLists.txt"
+            exit 1
+          fi
+
+          TAG="v${VERSION}-main.${GITHUB_SHA:0:12}"
+
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          echo "Building Basalt $TAG"
+          echo "Commit: $GITHUB_SHA"
+
+      # Same toolchain and cache setup as upstream.
+      - uses: ./.github/actions/toolchain
+        with:
+          cuda-version: ${{ matrix.cuda_version || env.CUDA_VERSION }}
+          cache-key: ${{ matrix.os }}
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.12"
 
-      - name: Check toolchain
-        run: |
-          cmake --version
-          gcc --version
-          nvcc --version
-          ninja --version
-          python --version
-
+      # Configure
       - name: Configure
         run: >
           cmake -S . -B build -G Ninja
@@ -67,57 +90,27 @@ jobs:
           -DBASALT_MODELS=all
           -DBASALT_PYTHON_ENV=OFF
           -DBASALT_CUDA_RUNPATH=OFF
-          -DCMAKE_CUDA_ARCHITECTURES=120
+          -DCMAKE_CUDA_ARCHITECTURES=${{ matrix.cuda_arch }}
           -DCMAKE_C_COMPILER_LAUNCHER=ccache
           -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
           -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache
 
+      # Build
       - name: Build
         run: cmake --build build -j "$(nproc)"
 
+      # Package
       - name: Package
         run: |
           python tools/package_release.py \
             --tag "$TAG" \
-            --platform linux-x64 \
+            --platform "${{ matrix.platform }}" \
             --out dist
 
-      - name: Verify archive
-        run: |
-          set -euo pipefail
-          ls -lh dist/
-          sha256sum dist/*
-          tar -tzf dist/*.tar.gz | head -40
-
-      - name: Upload archive artifact
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      # Upload the resulting archive as a GitHub Actions artifact.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: archive-linux-x64
+          name: basalt-${{ matrix.platform }}
           path: dist/*
           if-no-files-found: error
-          retention-days: 7
-
-  upload:
-    needs: build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    permissions:
-      contents: write
-
-    steps:
-      - name: Download archive
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
-        with:
-          name: archive-linux-x64
-          path: dist
-
-      - name: Attach archive to draft release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          ls -lh dist/
-          sha256sum dist/*
-          gh release upload "$TAG" dist/* \
-            --clobber \
-            --repo "$GITHUB_REPOSITORY"
+          retention-days: 30
