@@ -1,8 +1,8 @@
 
 name: release
 
-# Build Basalt directly from the main branch.
-# Archives are uploaded as GitHub Actions artifacts, not GitHub Releases.
+# Build Basalt from the main branch (Linux x64 only).
+# The resulting archive is uploaded as a GitHub Actions artifact.
 
 on:
   workflow_dispatch:
@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: basalt-main-build
+  group: basalt-main-linux-x64
   cancel-in-progress: false
 
 env:
@@ -19,28 +19,7 @@ env:
 
 jobs:
   build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-24.04
-            platform: linux-x64
-            cuda_arch: 120
-
-          - os: ubuntu-24.04-arm
-            platform: linux-arm64
-            cuda_arch: 121
-
-          - os: windows-2022
-            platform: windows-x64
-            cuda_arch: 120
-
-          - os: windows-11-arm
-            platform: windows-arm64
-            cuda_arch: 121
-            cuda_version: "13.5.0"
-
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 360
 
     defaults:
@@ -48,14 +27,12 @@ jobs:
         shell: bash
 
     steps:
-      # Always build from the main branch, regardless of the branch
-      # selected when manually starting this workflow.
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - name: Checkout main
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: main
           persist-credentials: false
 
-      # Generate a unique package version from CMakeLists.txt and commit SHA.
       - name: Set build version
         run: |
           VERSION=$(sed -nE 's/^project\(basalt VERSION ([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' CMakeLists.txt | head -n1)
@@ -71,17 +48,17 @@ jobs:
           echo "Building Basalt $TAG"
           echo "Commit: $GITHUB_SHA"
 
-      # Same toolchain and cache setup as upstream.
-      - uses: ./.github/actions/toolchain
+      - name: Setup toolchain
+        uses: ./.github/actions/toolchain
         with:
-          cuda-version: ${{ matrix.cuda_version || env.CUDA_VERSION }}
-          cache-key: ${{ matrix.os }}
+          cuda-version: ${{ env.CUDA_VERSION }}
+          cache-key: ubuntu-24.04
 
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+      - name: Setup Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.12"
 
-      # Configure
       - name: Configure
         run: >
           cmake -S . -B build -G Ninja
@@ -90,27 +67,25 @@ jobs:
           -DBASALT_MODELS=all
           -DBASALT_PYTHON_ENV=OFF
           -DBASALT_CUDA_RUNPATH=OFF
-          -DCMAKE_CUDA_ARCHITECTURES=${{ matrix.cuda_arch }}
+          -DCMAKE_CUDA_ARCHITECTURES=120
           -DCMAKE_C_COMPILER_LAUNCHER=ccache
           -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
           -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache
 
-      # Build
       - name: Build
         run: cmake --build build -j "$(nproc)"
 
-      # Package
       - name: Package
         run: |
           python tools/package_release.py \
             --tag "$TAG" \
-            --platform "${{ matrix.platform }}" \
+            --platform linux-x64 \
             --out dist
 
-      # Upload the resulting archive as a GitHub Actions artifact.
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - name: Upload Linux x64 archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: basalt-${{ matrix.platform }}
+          name: basalt-linux-x64
           path: dist/*
           if-no-files-found: error
           retention-days: 30
