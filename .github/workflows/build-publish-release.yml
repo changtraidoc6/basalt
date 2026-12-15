@@ -45,7 +45,7 @@ jobs:
             exit 1
           fi
 
-          TAG="v${VERSION}-main.${GITHUB_SHA:0:12}"
+          TAG="v${VERSION}-main.${GITHUB_SHA:0:7}"
 
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "TAG=$TAG" >> "$GITHUB_ENV"
